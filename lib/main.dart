@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:android_intent_plus/android_intent.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -12,17 +13,60 @@ import 'package:local_auth/local_auth.dart';
 import 'package:uuid/uuid.dart';
 import 'firebase_options.dart'; // يولّده الأمر: flutterfire configure
 
+// الوضع الفاتح أو الداكن، ويبقى محفوظاً بالهاتف
+final themeMode = ValueNotifier(ThemeMode.light);
+
+class ThemeButton extends StatelessWidget {
+  const ThemeButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return IconButton(
+      tooltip: dark ? 'الوضع الفاتح' : 'الوضع الداكن',
+      onPressed: () {
+        themeMode.value = dark ? ThemeMode.light : ThemeMode.dark;
+        const FlutterSecureStorage()
+            .write(key: 'theme', value: dark ? 'light' : 'dark');
+      },
+      icon: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 400),
+        transitionBuilder: (child, a) => RotationTransition(
+            turns: a, child: ScaleTransition(scale: a, child: child)),
+        child: Icon(dark ? Icons.light_mode : Icons.dark_mode,
+            key: ValueKey(dark), color: dark ? Colors.amber : Colors.indigo),
+      ),
+    );
+  }
+}
+
+String arabicDate(DateTime d) {
+  const days = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
+  const months = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران',
+    'تموز', 'آب', 'أيلول', 'تشرين الأول', 'تشرين الثاني', 'كانون الأول'];
+  return '${days[d.weekday - 1]}، ${d.day} ${months[d.month - 1]} ${d.year}';
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  runApp(MaterialApp(
-    title: 'بصمة فورية',
-    theme: ThemeData(colorSchemeSeed: const Color(0xFF0F5C63)),
-    builder: (_, child) =>
-        Directionality(textDirection: TextDirection.rtl, child: child!),
-    home: StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (_, s) => s.data == null ? const LoginPage() : const PunchPage(),
+  if (await const FlutterSecureStorage().read(key: 'theme') == 'dark') {
+    themeMode.value = ThemeMode.dark;
+  }
+  runApp(ValueListenableBuilder<ThemeMode>(
+    valueListenable: themeMode,
+    builder: (_, mode, __) => MaterialApp(
+      title: 'بصمة فورية',
+      theme: ThemeData(colorSchemeSeed: const Color(0xFF0F5C63)),
+      darkTheme: ThemeData(
+          colorSchemeSeed: const Color(0xFF0F5C63), brightness: Brightness.dark),
+      themeMode: mode,
+      builder: (_, child) =>
+          Directionality(textDirection: TextDirection.rtl, child: child!),
+      home: StreamBuilder<User?>(
+        stream: FirebaseAuth.instance.authStateChanges(),
+        builder: (_, s) => s.data == null ? const LoginPage() : const PunchPage(),
+      ),
     ),
   ));
 }
@@ -48,7 +92,9 @@ class _LoginState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('تسجيل الدخول')),
+        appBar: AppBar(
+            title: const Text('تسجيل الدخول'),
+            actions: const [ThemeButton()]),
         body: ListView(padding: const EdgeInsets.all(24), children: [
           TextField(controller: email, keyboardType: TextInputType.emailAddress,
               decoration: const InputDecoration(labelText: 'البريد')),
@@ -75,11 +121,20 @@ class _PunchState extends State<PunchPage> {
   List<QueryDocumentSnapshot<Map<String, dynamic>>> zones = [];
   bool hasPreliminary = false;
   Timer? timer;
+  int day = DateTime.now().day;
 
   @override
   void initState() {
     super.initState();
-    timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      // عند بداية يوم جديد تتحدث حالة البصمة
+      if (DateTime.now().day != day) {
+        day = DateTime.now().day;
+        hasPreliminary = false;
+        refresh();
+      }
+      setState(() {});
+    });
     refresh();
   }
 
@@ -136,6 +191,26 @@ class _PunchState extends State<PunchPage> {
     final start = DateTime(now.year, now.month, now.day,
         (z?['startHour'] ?? 15).toInt(), (z?['startMinute'] ?? 0).toInt());
     return start.difference(now);
+  }
+
+  // منبه يومي بساعة الهاتف قبل وقت البصمة بربع ساعة
+  Future<void> remind() async {
+    final z = nearest('checkpoint');
+    final t = DateTime(2000, 1, 2, (z?['startHour'] ?? 15).toInt(),
+            (z?['startMinute'] ?? 0).toInt())
+        .subtract(const Duration(minutes: 15));
+    try {
+      await AndroidIntent(
+        action: 'android.intent.action.SET_ALARM',
+        arguments: <String, dynamic>{
+          'android.intent.extra.alarm.HOUR': t.hour,
+          'android.intent.extra.alarm.MINUTES': t.minute,
+          'android.intent.extra.alarm.MESSAGE': 'قرب وقت البصمة',
+        },
+      ).launch();
+    } catch (_) {
+      setState(() => msg = 'تعذر فتح تطبيق الساعة');
+    }
   }
 
   Future<String> deviceId() async {
@@ -259,6 +334,11 @@ class _PunchState extends State<PunchPage> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('بصمة فورية'), actions: [
+        const ThemeButton(),
+        IconButton(
+            tooltip: 'تذكير',
+            onPressed: remind,
+            icon: const Icon(Icons.alarm_add)),
         IconButton(
             tooltip: 'تحديث',
             onPressed: busy ? null : refresh,
@@ -272,6 +352,9 @@ class _PunchState extends State<PunchPage> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(children: [
+            Chip(
+                avatar: const Icon(Icons.calendar_today, size: 18),
+                label: Text(arabicDate(DateTime.now()))),
             if (name.isNotEmpty) Text(name, style: const TextStyle(fontSize: 18)),
             Text('اضغط على أيقونة البصمة عند وصولك إلى $title',
                 textAlign: TextAlign.center),
@@ -289,6 +372,9 @@ class _PunchState extends State<PunchPage> {
                               maxZoom: 16)),
                       children: [
                         TileLayer(
+                            tileBuilder: Theme.of(context).brightness == Brightness.dark
+                                ? darkModeTileBuilder
+                                : null,
                             urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                             userAgentPackageName: 'com.example.attendance_app'),
                         CircleLayer(circles: [
