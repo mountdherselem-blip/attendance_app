@@ -1,0 +1,48 @@
+name: Build APK
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - name: Create Android project
+        run: flutter create --platforms=android --org com.example --project-name attendance_app .
+      - name: Firebase options and Android settings
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          g = json.load(open('google-services.json'))
+          info = g['project_info']
+          apps = [c for c in g['client'] if c['client_info']['android_client_info']['package_name'] == 'com.example.attendance_app']
+          if not apps:
+              raise SystemExit('Register the Android app in Firebase as com.example.attendance_app')
+          c = apps[0]
+          pathlib.Path('lib/firebase_options.dart').write_text(f"""import 'package:firebase_core/firebase_core.dart';
+
+          class DefaultFirebaseOptions {{
+            static const currentPlatform = FirebaseOptions(
+              apiKey: '{c['api_key'][0]['current_key']}',
+              appId: '{c['client_info']['mobilesdk_app_id']}',
+              messagingSenderId: '{info['project_number']}',
+              projectId: '{info['project_id']}',
+            );
+          }}
+          """)
+          m = pathlib.Path('android/app/src/main/AndroidManifest.xml')
+          perms = ''.join(f'<uses-permission android:name="android.permission.{p}"/>\n    ' for p in ['INTERNET','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','USE_BIOMETRIC'])
+          m.write_text(m.read_text().replace('<application', perms + '<application', 1))
+          m.write_text(m.read_text().replace('android:label="attendance_app"', 'android:label="بصمة فورية"'))
+          a = next(pathlib.Path('android/app/src/main').rglob('MainActivity.kt'))
+          a.write_text(a.read_text().replace('FlutterActivity', 'FlutterFragmentActivity'))
+          PY
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attendance-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
