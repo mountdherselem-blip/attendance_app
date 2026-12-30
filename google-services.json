@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "263665098049",
+    "project_id": "basma-fawriya",
+    "storage_bucket": "basma-fawriya.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:263665098049:android:cd8b97f0a979a9ba85d5c0",
+        "android_client_info": {
+          "package_name": "com.example.attendance_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDAgpQvdIpL_wHCkp1LnPXj4nN2o4I5kGs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
