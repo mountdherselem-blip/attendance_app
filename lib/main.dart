@@ -184,3 +184,162 @@ class _PunchState extends State<PunchPage> {
     if (zoneId == null) throw 'أنت خارج النطاق المسموح';
 
     final d = DateTime.now().toUtc().add(const Duration(hours: 3));
+    final ref = db.doc('attendance/${uid}_${d.year}-${d.month}-${d.day}');
+    final old = (await ref.get(server)).data();
+    final point = {
+      'at': FieldValue.serverTimestamp(),
+      'lat': pos.latitude,
+      'lng': pos.longitude,
+      'accuracy': pos.accuracy,
+      'zoneId': zoneId,
+      'deviceId': id,
+    };
+
+    if (stage == 'preliminary') {
+      if (old != null) throw 'سبق تسجيل بصمة اليوم';
+      await ref.set({'preliminary': point});
+      return 'تم تسجيل حضورك';
+    }
+    if (old?['final'] != null) throw 'سبق تسجيل البصمة النهائية';
+    Future<void> write(String status) =>
+        ref.set({'final': point, 'status': status}, SetOptions(merge: true));
+    if (old == null) {
+      await write('normal');
+      return 'تم تسجيل حضورك';
+    }
+    // الخادم يقرر: يقبل "confirmed" ضمن المهلة فقط
+    try {
+      await write('confirmed');
+      return 'تم تأكيد حضورك بوقت البصمة الأولية';
+    } on FirebaseException catch (e) {
+      if (e.code != 'permission-denied') rethrow;
+      await write('review');
+      return 'انتهت المهلة، أُحيلت البصمة للمراجعة';
+    }
+  }
+
+  Future<void> punch(String stage) async {
+    setState(() { busy = true; msg = 'جارٍ التحقق...'; });
+    try {
+      final ok = await LocalAuthentication().authenticate(
+          localizedReason: 'أكد هويتك لتسجيل البصمة',
+          options: const AuthenticationOptions(biometricOnly: true));
+      if (!ok) throw 'لم يتم التحقق من الهوية';
+      final pos = await location();
+      if (pos.isMocked) throw 'تم كشف موقع وهمي';
+      if (pos.accuracy > 100) throw 'دقة الموقع ضعيفة، حاول في مكان مفتوح';
+      msg = await save(stage, pos);
+    } on FirebaseException catch (e) {
+      msg = e.code == 'permission-denied'
+          ? 'رفض الخادم البصمة، تأكد من وقت الهاتف'
+          : 'تعذر الاتصال بالخادم';
+    } catch (e) {
+      msg = e is String ? e : 'حدث خطأ، حاول مرة أخرى';
+    }
+    if (mounted) setState(() => busy = false);
+    final result = msg;
+    await refresh();
+    if (mounted) setState(() => msg = result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zone = nearest('checkpoint');
+    const stage = 'preliminary';
+    final title = zone?['type'] == 'work' ? 'مكان العمل' : 'السيطرة';
+    final ok = inside(zone);
+    final wait = untilStart(zone);
+    final waiting = !hasPreliminary && wait > Duration.zero;
+    final enabled = !busy && ok && !waiting && !hasPreliminary;
+    String two(int n) => n.toString().padLeft(2, '0');
+    final me = here == null ? null : LatLng(here!.latitude, here!.longitude);
+    final center = zone == null
+        ? null
+        : LatLng(zone['lat'].toDouble(), zone['lng'].toDouble());
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('بصمة فورية'), actions: [
+        IconButton(
+            tooltip: 'تحديث',
+            onPressed: busy ? null : refresh,
+            icon: const Icon(Icons.refresh)),
+        IconButton(
+            tooltip: 'خروج',
+            onPressed: () => FirebaseAuth.instance.signOut(),
+            icon: const Icon(Icons.logout)),
+      ]),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(children: [
+            if (name.isNotEmpty) Text(name, style: const TextStyle(fontSize: 18)),
+            Text('اضغط على أيقونة البصمة عند وصولك إلى $title',
+                textAlign: TextAlign.center),
+            if (msg.isNotEmpty) Text(msg, textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            Expanded(
+              child: me == null || center == null
+                  ? const Center(child: Text('بانتظار الموقع والمناطق'))
+                  : FlutterMap(
+                      key: ValueKey('$center $me'),
+                      options: MapOptions(
+                          initialCameraFit: CameraFit.coordinates(
+                              coordinates: [me, center],
+                              padding: const EdgeInsets.all(48),
+                              maxZoom: 16)),
+                      children: [
+                        TileLayer(
+                            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            userAgentPackageName: 'com.example.attendance_app'),
+                        CircleLayer(circles: [
+                          CircleMarker(
+                              point: center,
+                              radius: zone!['radius'].toDouble(),
+                              useRadiusInMeter: true,
+                              color: Colors.blue.withAlpha(50),
+                              borderColor: Colors.blue,
+                              borderStrokeWidth: 2),
+                        ]),
+                        MarkerLayer(markers: [
+                          Marker(
+                              point: me,
+                              width: 40,
+                              height: 40,
+                              child: const Icon(Icons.person_pin_circle,
+                                  color: Colors.red, size: 40)),
+                        ]),
+                        const SimpleAttributionWidget(
+                            source: Text('OpenStreetMap contributors')),
+                      ],
+                    ),
+            ),
+            Card(
+              child: ListTile(
+                leading: Icon(ok ? Icons.check_circle : Icons.cancel,
+                    color: ok ? Colors.green : Colors.red),
+                title: Text(title),
+                subtitle: Text(here == null || zone == null
+                    ? 'غير معروف'
+                    : ok
+                        ? 'داخل النطاق'
+                        : 'خارج النطاق، تبقى ${(distance(zone) - zone['radius']).ceil()} متر'),
+              ),
+            ),
+            if (waiting) ...[
+              const Text('تبدأ البصمة بعد'),
+              Text(
+                  '${two(wait.inHours)}:${two(wait.inMinutes % 60)}:${two(wait.inSeconds % 60)}',
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(
+                      fontSize: 36, fontWeight: FontWeight.bold, color: Colors.red)),
+            ],
+            IconButton(
+                iconSize: 88,
+                onPressed: enabled ? () => punch(stage) : null,
+                icon: const Icon(Icons.fingerprint)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
