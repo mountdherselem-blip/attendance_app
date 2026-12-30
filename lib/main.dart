@@ -120,6 +120,7 @@ class _PunchState extends State<PunchPage> {
   Position? here;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> zones = [];
   bool hasPreliminary = false;
+  bool hasFinal = false;
   Timer? timer;
   int day = DateTime.now().day;
 
@@ -131,6 +132,7 @@ class _PunchState extends State<PunchPage> {
       if (DateTime.now().day != day) {
         day = DateTime.now().day;
         hasPreliminary = false;
+        hasFinal = false;
         refresh();
       }
       setState(() {});
@@ -153,6 +155,7 @@ class _PunchState extends State<PunchPage> {
       final d = DateTime.now().toUtc().add(const Duration(hours: 3));
       final today = await db.doc('attendance/${uid}_${d.year}-${d.month}-${d.day}').get();
       hasPreliminary = today.data()?['preliminary'] != null;
+      hasFinal = today.data()?['final'] != null;
       try {
         name = (await db.doc('profiles/$uid').get()).data()?['name'] ?? '';
       } on FirebaseException {
@@ -298,7 +301,7 @@ class _PunchState extends State<PunchPage> {
     try {
       final ok = await LocalAuthentication().authenticate(
           localizedReason: 'أكد هويتك لتسجيل البصمة',
-          options: const AuthenticationOptions(biometricOnly: true));
+          biometricOnly: true);
       if (!ok) throw 'لم يتم التحقق من الهوية';
       final pos = await location();
       if (pos.isMocked) throw 'تم كشف موقع وهمي';
@@ -319,13 +322,15 @@ class _PunchState extends State<PunchPage> {
 
   @override
   Widget build(BuildContext context) {
-    final zone = nearest('checkpoint');
-    const stage = 'preliminary';
-    final title = zone?['type'] == 'work' ? 'مكان العمل' : 'السيطرة';
+    // نهائية إذا سجّل الأولية، أو وصل مكان العمل مباشرة
+    final isFinal = hasFinal || hasPreliminary || inside(nearest('work'));
+    final stage = isFinal ? 'final' : 'preliminary';
+    final zone = nearest(isFinal ? 'work' : 'checkpoint');
+    final title = isFinal ? 'مكان العمل' : 'السيطرة';
     final ok = inside(zone);
     final wait = untilStart(zone);
-    final waiting = !hasPreliminary && wait > Duration.zero;
-    final enabled = !busy && ok && !waiting && !hasPreliminary;
+    final waiting = !isFinal && wait > Duration.zero;
+    final enabled = !busy && ok && !waiting && !hasFinal;
     String two(int n) => n.toString().padLeft(2, '0');
     final me = here == null ? null : LatLng(here!.latitude, here!.longitude);
     final center = zone == null
@@ -356,7 +361,10 @@ class _PunchState extends State<PunchPage> {
                 avatar: const Icon(Icons.calendar_today, size: 18),
                 label: Text(arabicDate(DateTime.now()))),
             if (name.isNotEmpty) Text(name, style: const TextStyle(fontSize: 18)),
-            Text('اضغط على أيقونة البصمة عند وصولك إلى $title',
+            Text(
+                hasFinal
+                    ? 'اكتملت بصمة اليوم'
+                    : 'اضغط على أيقونة البصمة عند وصولك إلى $title',
                 textAlign: TextAlign.center),
             if (msg.isNotEmpty) Text(msg, textAlign: TextAlign.center),
             const SizedBox(height: 8),
